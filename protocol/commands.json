@@ -1,0 +1,20 @@
+{
+  "status": "experimental receive signatures only",
+  "localPlay": [
+    {
+      "device": "CD940",
+      "prefix": "21 04 01 41",
+      "following": "21 50"
+    },
+    {
+      "device": "DCC951",
+      "prefix": "21 04 01 71",
+      "following": "21 40"
+    },
+    {
+      "device": "FC930",
+      "prefix": "21 04 01 21",
+      "following": "21 70"
+    }
+  ]
+}
