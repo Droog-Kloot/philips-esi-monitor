@@ -1,7 +1,7 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 constexpr uint8_t PIN=14;
-constexpr uint16_t Q=1024, N=200, P=96;
+constexpr uint16_t Q=512, N=64, P=96;
 constexpr uint32_t GAP=5000;
 ESP8266WebServer server(80);
 struct Edge {uint32_t t,d; uint8_t level;};
@@ -67,7 +67,7 @@ void exportFrames(){
  uint32_t after=server.arg("after").toInt();
  if(server.hasArg("download"))server.sendHeader("Content-Disposition","attachment; filename=esi_capture.json");
  server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.send(200,"application/json","");
- server.sendContent("{\"version\":\"0.2\",\"lost_edges\":"+String(seenLost)+",\"total\":"+String(seq)+",\"retained\":"+String(count)+",\"frames\":[");
+ server.sendContent("{\"version\":\"0.2.1\",\"lost_edges\":"+String(seenLost)+",\"total\":"+String(seq)+",\"retained\":"+String(count)+",\"frames\":[");
  bool first=true;uint16_t start=(pos+N-count)%N;
  for(int i=0;i<count;i++){const Frame& f=frames[(start+i)%N];if(f.id<=after)continue;if(!first)server.sendContent(",");first=false;server.sendContent(json(f));yield();}
  server.sendContent("]}");server.sendContent("");
@@ -75,7 +75,7 @@ void exportFrames(){
 const char page[] PROGMEM=R"HTML(
 <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Philips ESI Monitor</title>
 <style>body{font:15px system-ui;background:#111820;color:#e5edf5;margin:16px}button,input{padding:9px;margin:4px;background:#253747;color:white;border:1px solid #53677a;border-radius:5px}article{background:#1b2632;padding:12px;margin:8px 0;border-radius:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#8ce5b0}svg{width:100%;height:65px}small{color:#aab8c6}</style>
-<h1>Philips ESI Monitor v0.2</h1><p id="status">Connecting...</p>
+<h1>Philips ESI Monitor v0.2.1</h1><p id="status">Connecting...</p>
 <input id="label" maxlength="39" placeholder="Measurement label"><button onclick="setLabel()">Set label</button>
 <input id="half" type="number" value="442" min="300" max="600"><button onclick="timing()">Set half-bit (us)</button>
 <button onclick="paused=!paused;this.textContent=paused?'Resume':'Pause'">Pause</button>
@@ -87,8 +87,8 @@ async function setLabel(){await post('/label',{value:document.querySelector('#la
 async function timing(){await post('/timing',{value:document.querySelector('#half').value});}
 async function clearAll(){if(!confirm('Clear capture?'))return;await post('/clear',{});last=0;document.querySelector('#list').replaceChildren();}
 function render(f){let a=document.createElement('article'),h=document.createElement('b');h.textContent='#'+f.id+' | Group '+f.group+' | '+f.label+' | '+f.hint;a.append(h);let p=document.createElement('pre');p.textContent=f.hex+'\nBits: '+f.bits+'\nOffset: '+f.offset+(f.truncated?' TRUNCATED':'');a.append(p);
-let svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(svg.namespaceURI,'path'),x=0,d='M0 50';for(let v of f.pulses){let y=v>0?8:50;d+=' V'+y+' H'+(x+=Math.abs(v));}svg.setAttribute('viewBox','0 0 '+Math.max(x,1)+' 60');svg.setAttribute('preserveAspectRatio','none');path.setAttribute('d',d);path.setAttribute('stroke','#8ce5b0');path.setAttribute('stroke-width','1.5');path.setAttribute('vector-effect','non-scaling-stroke');path.setAttribute('fill','none');svg.append(path);a.append(svg);document.querySelector('#list').prepend(a);while(document.querySelector('#list').children.length>200)document.querySelector('#list').lastChild.remove();}
-async function poll(){if(paused||busy)return;busy=true;try{let r=await fetch('/frames?after='+last,{cache:'no-store'}),j=await r.json();if(j.total<last){last=0;document.querySelector('#list').replaceChildren();}for(let f of j.frames){render(f);last=f.id;}document.querySelector('#status').textContent='Captured '+j.total+' | Retained '+j.retained+' / 200 | Lost edges '+j.lost_edges;}catch(e){document.querySelector('#status').textContent='Connection interrupted';}finally{busy=false;}}
+let svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(svg.namespaceURI,'path'),x=0,d='M0 50';for(let v of f.pulses){let y=v>0?8:50;d+=' V'+y+' H'+(x+=Math.abs(v));}svg.setAttribute('viewBox','0 0 '+Math.max(x,1)+' 60');svg.setAttribute('preserveAspectRatio','none');path.setAttribute('d',d);path.setAttribute('stroke','#8ce5b0');path.setAttribute('stroke-width','1.5');path.setAttribute('vector-effect','non-scaling-stroke');path.setAttribute('fill','none');svg.append(path);a.append(svg);document.querySelector('#list').prepend(a);while(document.querySelector('#list').children.length>64)document.querySelector('#list').lastChild.remove();}
+async function poll(){if(paused||busy)return;busy=true;try{let r=await fetch('/frames?after='+last,{cache:'no-store'}),j=await r.json();if(j.total<last){last=0;document.querySelector('#list').replaceChildren();}for(let f of j.frames){render(f);last=f.id;}document.querySelector('#status').textContent='Captured '+j.total+' | Retained '+j.retained+' / 64 | Lost edges '+j.lost_edges;}catch(e){document.querySelector('#status').textContent='Connection interrupted';}finally{busy=false;}}
 setInterval(poll,1200);poll();
 </script>)HTML";
 void setup(){
