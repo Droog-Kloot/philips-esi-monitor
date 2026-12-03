@@ -67,21 +67,73 @@ void exportFrames(){
  uint32_t after=server.arg("after").toInt();
  if(server.hasArg("download"))server.sendHeader("Content-Disposition","attachment; filename=esi_capture.json");
  server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.send(200,"application/json","");
- server.sendContent("{\"version\":\"0.2.1\",\"lost_edges\":"+String(seenLost)+",\"total\":"+String(seq)+",\"retained\":"+String(count)+",\"frames\":[");
+ server.sendContent("{\"version\":\"0.3.0\",\"lost_edges\":"+String(seenLost)+",\"total\":"+String(seq)+",\"retained\":"+String(count)+",\"frames\":[");
  bool first=true;uint16_t start=(pos+N-count)%N;
  for(int i=0;i<count;i++){const Frame& f=frames[(start+i)%N];if(f.id<=after)continue;if(!first)server.sendContent(",");first=false;server.sendContent(json(f));yield();}
  server.sendContent("]}");server.sendContent("");
 }
+
+constexpr uint8_t TX_PIN=12;
+constexpr uint16_t TX_HALF=442;
+bool armed=false;
+uint32_t armedAt=0;
+struct Preset {const char* id;const char* raw;};
+const Preset presets[]={
+ {"volup_a","11010101010101001100101011010100110101010101010011010101"},
+ {"volup_b","11010101010101001100101011010100110101010011010011010101"},
+ {"voldown_a","1101010101010100110010101101010011010101010101001101010011"},
+ {"voldown_b","1101010101010100110010101101010011010101001101001101010011"},
+ {"mute_a","1101010101010100110010101101010011010101010101010010110011"},
+ {"mute_b","1101010101010100110010101101010011010101001101010010110011"},
+ {"repeat","1010101011"},
+ {"standby","110101010101010011010101010101001101010011010010101010101"},
+ {"cd","110100110101010011010101010011010101010101010100110011010101010011001101"},
+ {"dcc","11010011010101001101010101001101010101010101010011001010110101001100101011"},
+ {"tape","110100110101010011010101010011010101010101010100110100110101010011010011"},
+ {"src_cd","11001101010101001101010101010101010100101101010011001101"},
+ {"src_dcc","110011010101010011010101010101010101001011010100110010101"},
+ {"src_aux","11001101010101001101010101010101010100101101010101010101"},
+ {"src_tuner","110011010101010011010101010101010101001011010100110101001"},
+ {"src_phono","110011010101010011010101010101010101001011010100110011001"},
+ {"src_tape","11001101010101001101010101010101010100101101010011010011"}
+};
+bool txArmed(){return armed && uint32_t(millis()-armedAt)<60000;}
+void transmit(){
+ if(!txArmed()){server.send(403,"text/plain","TX not armed");return;}
+ String s=server.arg("raw");
+ if(server.hasArg("preset")){s="";for(const auto& p:presets)if(server.arg("preset")==p.id){s=p.raw;break;}}
+ if(s.length()<4||s.length()>96||s[0]!='1'||s[s.length()-1]!='1'){server.send(400,"text/plain","Raw must start/end HIGH, 4-96 half bits");return;}
+ for(unsigned i=0;i<s.length();i++)if(s[i]!='0'&&s[i]!='1'){server.send(400,"text/plain","Only 0 and 1 allowed");return;}
+ drain();
+ if(digitalRead(PIN)||uint32_t(micros()-last)<GAP){server.send(409,"text/plain","Bus busy");return;}
+ // One shot only. Keep interrupts enabled for RX and WiFi; abort on timing overrun.
+ armed=false;
+ uint32_t deadline=micros();bool ok=true;
+ for(unsigned i=0;i<s.length();i++){
+  bool high=s[i]=='1';digitalWrite(TX_PIN,high?HIGH:LOW);
+  deadline+=TX_HALF;
+  while(int32_t(micros()-deadline)<0){
+   if(!high && int32_t(deadline-micros())<int32_t(TX_HALF-100) && digitalRead(PIN)){ok=false;break;}
+  }
+  if(!ok||int32_t(micros()-deadline)>80){ok=false;break;}
+ }
+ digitalWrite(TX_PIN,LOW);
+ drain();
+ server.send(ok?200:409,"text/plain",ok?"Frame emitted; verify RX and device response":"TX aborted: bus activity or timing overrun");
+}
+
 const char page[] PROGMEM=R"HTML(
 <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Philips ESI Monitor</title>
 <style>body{font:15px system-ui;background:#111820;color:#e5edf5;margin:16px}button,input{padding:9px;margin:4px;background:#253747;color:white;border:1px solid #53677a;border-radius:5px}article{background:#1b2632;padding:12px;margin:8px 0;border-radius:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#8ce5b0}svg{width:100%;height:65px}small{color:#aab8c6}</style>
-<h1>Philips ESI Monitor v0.2.1</h1><p id="status">Connecting...</p>
-<input id="label" maxlength="39" placeholder="Measurement label"><button onclick="setLabel()">Set label</button>
+<h1>Philips ESI Monitor v0.3.0</h1><p id="status">Connecting...</p>
+<article><b>Experimental transmitter — GPIO12 / D6</b><p>Test with scope and dummy load first. One frame per arm; expires after 60 seconds. Source notifications are not verified control commands. A/B are observed toggle variants.</p><button onclick="armTx()">Arm one transmission</button><button onclick="post('/disarm',{})">Disarm</button><select id="preset"><option value="volup_a">Volume + A</option><option value="volup_b">Volume + B</option><option value="voldown_a">Volume - A</option><option value="voldown_b">Volume - B</option><option value="mute_a">Mute toggle A</option><option value="mute_b">Mute toggle B</option><option value="repeat">Repeat (experimental)</option><option value="standby">Standby</option><option value="cd">CD PLAY event</option><option value="dcc">DCC PLAY event</option><option value="tape">Tape PLAY event</option><option value="src_cd">CD source notification A</option><option value="src_dcc">DCC source notification A</option><option value="src_aux">TV/AUX source notification A</option><option value="src_tuner">Tuner source notification A</option><option value="src_phono">Phono source notification A</option><option value="src_tape">Tape source notification A</option></select><button onclick="sendTx({preset:document.querySelector('#preset').value})">Send preset</button><p><input id="rawtx" maxlength="96" placeholder="Raw half-bit string"><button onclick="sendTx({raw:document.querySelector('#rawtx').value})">Send raw</button></p><p id="txstatus"></p></article><input id="label" maxlength="39" placeholder="Measurement label"><button onclick="setLabel()">Set label</button>
 <input id="half" type="number" value="442" min="300" max="600"><button onclick="timing()">Set half-bit (us)</button>
 <button onclick="paused=!paused;this.textContent=paused?'Resume':'Pause'">Pause</button>
 <button onclick="location.href='/frames?download=1'">Download JSON</button><button onclick="clearAll()">Clear</button><main id="list"></main>
 <script>
 let last=0,paused=false,busy=false;
+async function armTx(){if(confirm('Arm experimental TX? Verify wiring and set amplifier volume low.')){let r=await fetch('/arm',{method:'POST'});document.querySelector('#txstatus').textContent=await r.text();}}
+async function sendTx(data){let r=await fetch('/tx',{method:'POST',body:new URLSearchParams(data)});document.querySelector('#txstatus').textContent=await r.text();}
 async function post(path,data){let r=await fetch(path,{method:'POST',body:new URLSearchParams(data)});if(!r.ok)alert(await r.text());}
 async function setLabel(){await post('/label',{value:document.querySelector('#label').value});}
 async function timing(){await post('/timing',{value:document.querySelector('#half').value});}
@@ -92,9 +144,12 @@ async function poll(){if(paused||busy)return;busy=true;try{let r=await fetch('/f
 setInterval(poll,1200);poll();
 </script>)HTML";
 void setup(){
- Serial.begin(115200);pinMode(PIN,INPUT);WiFi.mode(WIFI_AP);WiFi.softAP("Philips-ESI","philips900");
+ digitalWrite(TX_PIN,LOW);pinMode(TX_PIN,OUTPUT);Serial.begin(115200);pinMode(PIN,INPUT);WiFi.mode(WIFI_AP);WiFi.softAP("Philips-ESI","philips900");
  server.on("/",[]{server.send_P(200,"text/html",page);});
  server.on("/frames",exportFrames);
+ server.on("/arm",HTTP_POST,[]{armed=true;armedAt=millis();server.send(200,"text/plain","Armed for one frame / 60 seconds");});
+ server.on("/disarm",HTTP_POST,[]{armed=false;server.send(200,"text/plain","Disarmed");});
+ server.on("/tx",HTTP_POST,transmit);
  server.on("/label",HTTP_POST,[]{String s=server.arg("value");if(!s.length()||s.length()>39){server.send(400,"text/plain","Label must be 1-39 bytes");return;}for(int i=0;i<labelCount;i++)if(s==labels[i]){label=i;server.send(200,"text/plain","OK");return;}if(labelCount>=32){server.send(400,"text/plain","Label limit reached; clear capture first");return;}label=labelCount++;s.toCharArray(labels[label],40);server.send(200,"text/plain","OK");});
  server.on("/timing",HTTP_POST,[]{int v=server.arg("value").toInt();if(v<300||v>600){server.send(400,"text/plain","Range 300-600 us");return;}half=v;server.send(200,"text/plain","OK");});
  server.on("/clear",HTTP_POST,[]{noInterrupts();tail=head;interrupts();active=false;discard=true;count=pos=0;label=0;labelCount=1;server.send(200,"text/plain","OK");});
