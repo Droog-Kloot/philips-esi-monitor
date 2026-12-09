@@ -1,0 +1,24 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Philips ESI",
+        "description": "Enter the ESP address and select connected decks.",
+        "data": {
+          "host": "IP address or hostname",
+          "name": "System name",
+          "cd": "CD940",
+          "dcc": "DCC951",
+          "tape": "FC930"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to ESI interface. Firmware 0.6 or newer required."
+    },
+    "abort": {
+      "already_configured": "Device already configured",
+      "cannot_connect": "Cannot connect"
+    }
+  }
+}
