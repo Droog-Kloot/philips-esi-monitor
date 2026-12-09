@@ -1,62 +1,64 @@
-"""MQTT-backed Philips ESI media player."""
-import voluptuous as vol
-from homeassistant.components import mqtt
-from homeassistant.components.media_player import MediaPlayerEntity, MediaPlayerEntityFeature, MediaPlayerState, PLATFORM_SCHEMA
-from homeassistant.helpers import config_validation as cv
+from homeassistant.components.media_player import MediaPlayerEntity, MediaPlayerEntityFeature, MediaPlayerState
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.exceptions import HomeAssistantError
+from .api import EsiAPI
 
-PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({vol.Required("topic"): cv.string, vol.Optional("name", default="Philips 900 Series"): cv.string})
-SOURCES = ["CD", "DCC", "Tape", "Tuner", "Phono", "TV/AUX"]
-DECKS = {"CD": 4, "DCC": 7, "Tape": 2}
+DECKS = {"CD": (4,"cd"), "DCC": (7,"dcc"), "Tape": (2,"tape")}
+SOURCES = ["CD","DCC","Tape","Tuner","Phono","TV/AUX"]
 
-async def async_setup_platform(hass, config, async_add_entities, discovery_info=None):
-    async_add_entities([PhilipsESI(config["topic"].rstrip("/"), config["name"])])
+async def async_setup_entry(hass, entry, async_add_entities):
+    async_add_entities([PhilipsESI(hass, entry)], True)
 
 class PhilipsESI(MediaPlayerEntity):
-    _attr_should_poll = False
-    _attr_source_list = SOURCES
     _attr_state = MediaPlayerState.IDLE
     _attr_available = False
+    _attr_source_list = SOURCES
 
-    def __init__(self, topic, name):
-        self.topic = topic
-        self._attr_name = name
-        self._attr_unique_id = topic
+    def __init__(self, hass, entry):
+        self.api = EsiAPI(hass, entry.data["host"])
+        self.decks = {k:v[0] for k,v in DECKS.items() if entry.data.get(v[1], True)}
+        self._attr_name = entry.title
+        self._attr_unique_id = entry.data["node"] + "_player"
+        self._attr_device_info = DeviceInfo(identifiers={("philips_esi",entry.data["node"])}, name=entry.title, manufacturer="Philips / DIY", model=entry.data["model"])
         self._attr_source = None
 
     @property
     def supported_features(self):
-        features = MediaPlayerEntityFeature.SELECT_SOURCE | MediaPlayerEntityFeature.VOLUME_STEP
-        if self.source in DECKS:
-            features |= (MediaPlayerEntityFeature.PLAY | MediaPlayerEntityFeature.PAUSE | MediaPlayerEntityFeature.STOP | MediaPlayerEntityFeature.NEXT_TRACK | MediaPlayerEntityFeature.PREVIOUS_TRACK)
-        return features
+        f = MediaPlayerEntityFeature.SELECT_SOURCE | MediaPlayerEntityFeature.VOLUME_STEP
+        if self.source in self.decks:
+            f |= MediaPlayerEntityFeature.PLAY | MediaPlayerEntityFeature.PAUSE | MediaPlayerEntityFeature.STOP | MediaPlayerEntityFeature.NEXT_TRACK | MediaPlayerEntityFeature.PREVIOUS_TRACK
+        return f
 
-    async def async_added_to_hass(self):
-        await super().async_added_to_hass()
-        def source_message(msg):
-            self._attr_source = msg.payload if msg.payload in SOURCES else None
-            self.async_write_ha_state()
-        def availability(msg):
-            self._attr_available = msg.payload == "online"
-            self.async_write_ha_state()
-        self.async_on_remove(await mqtt.async_subscribe(self.hass, self.topic + "/source", source_message, 0))
-        self.async_on_remove(await mqtt.async_subscribe(self.hass, self.topic + "/availability", availability, 0))
+    async def async_update(self):
+        try:
+            info = await self.api.info()
+            self._attr_source = info["source"] if info["source"] in SOURCES else None
+            self._attr_available = True
+            self._attr_extra_state_attributes = {"firmware":info["version"],"lost_edges":info["lost_edges"],"free_heap":info["heap"],"playback_status_verified":False}
+        except Exception:
+            self._attr_available = False
 
-    async def send(self, payload, suffix="/command"):
-        await mqtt.async_publish(self.hass, self.topic + suffix, payload, qos=0, retain=False)
+    async def send(self, action, **data):
+        try:
+            await self.api.command(action, **data)
+        except Exception as exc:
+            raise HomeAssistantError("ESI command failed") from exc
 
     async def async_select_source(self, source):
         if source in SOURCES:
-            await self.send(source, "/source/set")
+            await self.send("source", value=source)
+            self._attr_source = source
+            self.async_write_ha_state()
 
     async def async_volume_up(self):
-        await self.send("volup_a")
+        await self.send("volup")
 
     async def async_volume_down(self):
-        await self.send("voldown_a")
+        await self.send("voldown")
 
     async def transport(self, code):
-        if self.source in DECKS:
-            await self.send(f"{DECKS[self.source]}:{code}")
+        if self.source in self.decks:
+            await self.send("transport", addr=self.decks[self.source], cmd=code)
 
     async def async_media_play(self):
         await self.transport(53)
