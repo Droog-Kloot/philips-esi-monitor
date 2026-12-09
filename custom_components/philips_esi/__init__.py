@@ -1,4 +1,6 @@
 import logging
+import voluptuous as vol
+from homeassistant.exceptions import HomeAssistantError
 from pathlib import Path
 from homeassistant.const import Platform, EVENT_HOMEASSISTANT_STARTED
 from homeassistant.components.http import StaticPathConfig
@@ -6,7 +8,7 @@ from homeassistant.components.frontend import add_extra_js_url
 
 _LOGGER = logging.getLogger(__name__)
 CARD_PATH = "/philips_esi_static/philips-esi-media-card.js"
-CARD_URL = CARD_PATH + "?v=0.6.3"
+CARD_URL = CARD_PATH + "?v=0.6.4"
 
 async def async_register_card(hass):
     # Lovelace storage resources are loaded during startup.
@@ -34,6 +36,16 @@ async def async_setup(hass, config):
         StaticPathConfig("/philips_esi_static", str(Path(__file__).parent / "www"), False)
     ])
     add_extra_js_url(hass, CARD_URL)
+    async def transport(call):
+        target = call.data["entity_id"]
+        player = next((p for p in hass.data.get("philips_esi_players", {}).values() if p.entity_id == target), None)
+        if player is None or not player.available:
+            raise HomeAssistantError("Philips ESI player unavailable")
+        await player.async_extra_command(call.data["command"])
+    hass.services.async_register("philips_esi", "transport", transport, schema=vol.Schema({
+        vol.Required("entity_id"): str,
+        vol.Required("command"): vol.In(["rew", "ff", "eject", "mute", "standby"]),
+    }))
     if hass.is_running:
         await async_register_card(hass)
     else:
@@ -47,4 +59,7 @@ async def async_setup_entry(hass, entry):
     return True
 
 async def async_unload_entry(hass, entry):
-    return await hass.config_entries.async_unload_platforms(entry, [Platform.MEDIA_PLAYER, Platform.BUTTON])
+    ok = await hass.config_entries.async_unload_platforms(entry, [Platform.MEDIA_PLAYER, Platform.BUTTON])
+    if ok:
+        hass.data.get("philips_esi_players", {}).pop(entry.entry_id, None)
+    return ok
