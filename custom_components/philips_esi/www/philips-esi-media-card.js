@@ -40,7 +40,7 @@ class PhilipsEsiMediaCard extends HTMLElement {
   try{await this._hass.callService(domain,service,{entity_id:this.config.entity,...data});return true;}catch(e){this.shadowRoot.querySelector(".status").textContent=String(e.message||e);return false;}
  }
  async press(action){
-  if(["rew","ff","eject","mute"].includes(action))return this.call("media_player","philips_esi_transport",{command:action});
+  if(["rew","ff","eject","mute"].includes(action))return this.call("philips_esi","transport",{command:action});
   if(action==="playpause"){const source=this._hass.states[this.config.entity]?.attributes.source;const pause=this.lastSource===source&&this.lastPlay===true; if(await this.call("media_player",pause?"media_pause":"media_play")){this.lastSource=source;this.lastPlay=!pause;}return;}
   if(await this.call("media_player",action)&&action==="media_stop")this.lastPlay=false;
  }
