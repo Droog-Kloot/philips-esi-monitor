@@ -91,7 +91,7 @@ void exportFrames(){
  uint32_t after=server.arg("after").toInt();
  if(server.hasArg("download"))server.sendHeader("Content-Disposition","attachment; filename=esi_capture.json");
  server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.send(200,"application/json","");
- server.sendContent("{\"version\":\"0.5.0\",\"lost_edges\":"+String(seenLost)+",\"total\":"+String(seq)+",\"retained\":"+String(count)+",\"frames\":[");
+ server.sendContent("{\"version\":\"0.5.1\",\"lost_edges\":"+String(seenLost)+",\"total\":"+String(seq)+",\"retained\":"+String(count)+",\"frames\":[");
  bool first=true;uint16_t start=(pos+N-count)%N;
  for(int i=0;i<count;i++){const Frame& f=frames[(start+i)%N];if(f.id<=after)continue;if(!first)server.sendContent(",");first=false;server.sendContent(json(f));yield();}
  server.sendContent("]}");server.sendContent("");
@@ -131,6 +131,8 @@ bool parseByte(const String& s,int max,int& out){
  out=0;for(unsigned i=0;i<s.length();i++){if(s[i]<'0'||s[i]>'9')return false;out=out*10+s[i]-'0';}
  return out<=max;
 }
+bool ampVariant=false;
+String ampRaw(const String& id){for(const auto& p:presets)if(String(p.id)==id+(ampVariant?"_b":"_a"))return p.raw;return "";}
 bool emit(const String& s){
  if(updating)return false;
  drain();if(digitalRead(PIN)||uint32_t(micros()-last)<GAP)return false;
@@ -144,10 +146,12 @@ void transmit(){
   int a,b;if(!parseByte(server.arg("addr"),15,a)||!parseByte(server.arg("cmd"),255,b)){server.send(400,"text/plain","Invalid address or command");return;}
   s=encodeCommand(a,b);
  }
+ String ampId=server.arg("amp");
+ if(ampId=="volup"||ampId=="voldown"||ampId=="mute")s=ampRaw(ampId);
  if(server.hasArg("preset")){s="";for(const auto& p:presets)if(server.arg("preset")==p.id){s=p.raw;break;}}
  if(s.length()<4||s.length()>96||s[0]!='1'||s[s.length()-1]!='1'){server.send(400,"text/plain","Raw must start/end HIGH, 4-96 half bits");return;}
  for(unsigned i=0;i<s.length();i++)if(s[i]!='0'&&s[i]!='1'){server.send(400,"text/plain","Only 0 and 1 allowed");return;}
- bool ok=emit(s);
+ bool ok=emit(s);if(ok&&ampId.length())ampVariant=!ampVariant;
  server.send(ok?200:409,"text/plain",ok?"Frame emitted; verify device response":"TX busy, updating or timing overrun");
 }
 
@@ -159,7 +163,7 @@ void observe(const Frame& f){
  String r=raw(f),b=decode(r,1);
  if(r.length()%2==0 && r.endsWith("1") && errors(b)==0)b+='0';
  if(errors(b))return;
- if(b.length()==28 && (b.startsWith("01000001000000000011000")||b.startsWith("01000001000000001000000"))){
+ if(b.length()==28 && (b.startsWith("01000001000000000011")||b.startsWith("01000001000000001000"))){
   unsigned v=strtoul(b.substring(24).c_str(),nullptr,2);
   for(int i=0;i<6;i++)if(v==sourceCodes[i]){source=sourceNames[i];stateDirty=true;}
  }
@@ -204,17 +208,44 @@ void discover(){
   discovery("sensor",String(deckNames[i])+"_event",String(deckNames[i])+" last observed event","\"state_topic\":\""+base()+"/"+deckNames[i]+"/event\"");
  }
 }
+String queued, queuedAmp, queuedSource;
+uint32_t queuedAt=0, holdUntil=0, nextVolume=0;
+String holdAmp;
 void onMqtt(char* topic,byte* payload,unsigned int len){
- if(len>40||updating)return;String s;for(unsigned i=0;i<len;i++)s+=char(payload[i]);String r;
+ if(len>40||updating)return;String s;for(unsigned i=0;i<len;i++)s+=char(payload[i]);s.trim();String r,amp,src;
  if(String(topic)==base()+"/source/set"){
   const char* ids[]={"src_aux","src_tuner","src_tape","src_cd","src_phono","src_dcc"};
-  for(int i=0;i<6;i++)if(s==sourceNames[i])r=presetRaw(ids[i]);
+  for(int i=0;i<6;i++)if(s==sourceNames[i]){r=presetRaw(ids[i]);src=s;}
  }else if(String(topic)==base()+"/command"){
+  if(s=="hold_stop"){holdAmp="";return;}
+  if(s=="hold_up"||s=="hold_down"){holdAmp=s=="hold_up"?"volup":"voldown";holdUntil=millis()+900;return;}
   int p=s.indexOf(':');int a,b;
   if(p>0&&parseByte(s.substring(0,p),15,a)&&parseByte(s.substring(p+1),63,b))r=encodeCommand(a,b|128);
-  else if(s=="volup_a"||s=="voldown_a"||s=="mute_a"||s=="standby")r=presetRaw(s);
+  else if(s=="volup_a"||s=="voldown_a"||s=="mute_a"){amp=s.substring(0,s.length()-2);r=ampRaw(amp);}
+  else if(s=="standby")r=presetRaw(s);
  }
- if(r.length()){bool ok=emit(r);mqtt.publish((base()+"/result").c_str(),ok?"emitted":"busy or aborted",false);}
+ if(r.length()){
+  if(queued.length()){mqtt.publish((base()+"/result").c_str(),"queue busy",false);return;}
+  queued=r;queuedAmp=amp;queuedSource=src;queuedAt=millis();
+ }else mqtt.publish((base()+"/result").c_str(),"invalid command",false);
+}
+void serviceTx(){
+ if(updating||!mqtt.connected()){queued="";holdAmp="";return;}
+ if(queued.length()){
+  if(millis()-queuedAt>600){queued="";mqtt.publish((base()+"/result").c_str(),"bus busy timeout",false);return;}
+  if(digitalRead(PIN)||uint32_t(micros()-last)<GAP)return;
+  bool ok=emit(queuedAmp.length()?ampRaw(queuedAmp):queued);
+  if(ok&&queuedAmp.length())ampVariant=!ampVariant;
+  if(ok&&queuedSource.length()){source=queuedSource;stateDirty=true;}
+  queued="";mqtt.publish((base()+"/result").c_str(),ok?"emitted":"aborted",false);return;
+ }
+ if(holdAmp.length()){
+  if(int32_t(millis()-holdUntil)>=0){holdAmp="";return;}
+  if(int32_t(millis()-nextVolume)>=0&&!digitalRead(PIN)&&uint32_t(micros()-last)>=GAP){
+   if(emit(ampRaw(holdAmp)))ampVariant=!ampVariant;
+   nextVolume=millis()+180;
+  }
+ }
 }
 void networkLoop(){
  if(otaReady)ArduinoOTA.handle();
@@ -225,7 +256,7 @@ void networkLoop(){
    mqtt.publish((base()+"/availability").c_str(),"online",true);
    mqtt.subscribe((base()+"/command").c_str());mqtt.subscribe((base()+"/source/set").c_str());discover();stateDirty=true;
   }
- }else{mqtt.loop();if(stateDirty)publishState();}
+ }else{mqtt.loop();serviceTx();if(stateDirty)publishState();}
 }
 void configRoutes(){
  server.on("/settings",HTTP_GET,[]{
@@ -249,7 +280,7 @@ void configRoutes(){
 const char page[] PROGMEM=R"HTML(
 <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Philips ESI Monitor</title>
 <style>body{font:15px system-ui;background:#111820;color:#e5edf5;margin:16px}button,input{padding:9px;margin:4px;background:#253747;color:white;border:1px solid #53677a;border-radius:5px}article{background:#1b2632;padding:12px;margin:8px 0;border-radius:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#8ce5b0}svg{width:100%;height:65px}small{color:#aab8c6}button,select{cursor:pointer}body{max-width:760px;margin:16px auto;padding:0 12px}.keys,.digits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:8px}.keys button,.digits button{min-height:44px;touch-action:manipulation}.digits{max-width:360px}nav{display:flex;flex-wrap:wrap}#txstatus{min-height:1.5em;color:#8ce5b0}input[type=number]{width:65px}select{max-width:100%;padding:8px}#rawtx{width:85%}</style>
-<h1>Philips 900 Series <small>v0.5.0</small></h1><nav><button onclick="tab('remote')">Remote</button><button onclick="tab('monitor')">Monitor</button><button onclick="tab('builder')">Command builder</button></nav><p id="txstatus" role="status"></p><button onclick="tab('settings');loadSettings()">Settings</button><section id="settings" hidden><article><b>Network and Home Assistant</b><p>Trusted LAN only. Blank password fields preserve existing passwords. Save restarts the ESP.</p><div id="netinfo"></div><form id="netform"><p>WiFi SSID<br><input name="ssid" type="text" maxlength="64"></p><p>WiFi password<br><input name="wifiPass" type="password" maxlength="64"></p><p>MQTT broker IP/host<br><input name="broker" type="text" maxlength="64"></p><p>MQTT port<br><input name="port" type="text" maxlength="64"></p><p>MQTT user<br><input name="user" type="text" maxlength="64"></p><p>MQTT password<br><input name="mqttPass" type="password" maxlength="64"></p><p>OTA password (required to enable)<br><input name="otaPass" type="password" maxlength="64"></p><p>Amplifier <select name="model"><option>FA930</option><option>FR931</option></select></p><button type="submit">Save and restart</button></form></article></section><section id="remote"><article><b>FA930 amplifier</b><div class="keys"><button onclick="sendTx({preset:'src_cd'})">CD</button><button onclick="sendTx({preset:'src_dcc'})">DCC</button><button onclick="sendTx({preset:'src_tape'})">Tape</button><button onclick="sendTx({preset:'src_tuner'})">Tuner</button><button onclick="sendTx({preset:'src_phono'})">Phono</button><button onclick="sendTx({preset:'src_aux'})">TV/AUX</button></div><div class="keys"><button id="vd">Volume −</button><button onclick="amp('mute')">Mute</button><button id="vu">Volume +</button><button onclick="sendTx({preset:'standby'})">Standby*</button></div></article><article><b>CD940</b><div class="keys"><button onclick="command(4,33)">Previous</button><button onclick="command(4,53)">Play</button><button onclick="command(4,48)">Pause</button><button onclick="command(4,54)">Stop</button><button onclick="command(4,32)">Next</button><button onclick="command(4,50)">REW</button><button onclick="command(4,52)">FF</button><button onclick="command(4,45)">Eject</button></div><div class="digits"><button onclick="command(4,1)">1</button><button onclick="command(4,2)">2</button><button onclick="command(4,3)">3</button><button onclick="command(4,4)">4</button><button onclick="command(4,5)">5</button><button onclick="command(4,6)">6</button><button onclick="command(4,7)">7</button><button onclick="command(4,8)">8</button><button onclick="command(4,9)">9</button><button onclick="command(4,0)">0</button></div></article><article><b>DCC951</b><div class="keys"><button onclick="command(7,33)">Previous</button><button onclick="command(7,53)">Play</button><button onclick="command(7,48)">Pause</button><button onclick="command(7,54)">Stop</button><button onclick="command(7,32)">Next</button><button onclick="command(7,50)">REW</button><button onclick="command(7,52)">FF</button></div><div class="digits"><button onclick="command(7,1)">1</button><button onclick="command(7,2)">2</button><button onclick="command(7,3)">3</button><button onclick="command(7,4)">4</button><button onclick="command(7,5)">5</button><button onclick="command(7,6)">6</button><button onclick="command(7,7)">7</button><button onclick="command(7,8)">8</button><button onclick="command(7,9)">9</button><button onclick="command(7,0)">0</button></div></article><article><b>FC930</b><div class="keys"><button onclick="command(2,33)">Previous</button><button onclick="command(2,53)">Play</button><button onclick="command(2,48)">Pause</button><button onclick="command(2,54)">Stop</button><button onclick="command(2,32)">Next</button><button onclick="command(2,50)">REW</button><button onclick="command(2,52)">FF</button></div><small>Next / Previous search for silence on tape.</small></article><small>* Standby and some device/command combinations remain experimental.</small></section><section id="builder" hidden><article><b>Dynamic ESI command</b><p>Address <input id="addr" type="number" min="0" max="15" value="2"> RC5 <input id="cmd" type="number" min="0" max="63" value="53"></p><label><input id="flag7" type="checkbox" checked> Bit 7</label><label><input id="flag6" type="checkbox"> Bit 6</label><button onclick="build(true)">Send command</button><pre id="preview"></pre></article>
+<h1>Philips 900 Series <small>v0.5.1</small></h1><nav><button onclick="tab('remote')">Remote</button><button onclick="tab('monitor')">Monitor</button><button onclick="tab('builder')">Command builder</button></nav><p id="txstatus" role="status"></p><button onclick="tab('settings');loadSettings()">Settings</button><section id="settings" hidden><article><b>Network and Home Assistant</b><p>Trusted LAN only. Blank password fields preserve existing passwords. Save restarts the ESP.</p><div id="netinfo"></div><form id="netform"><p>WiFi SSID<br><input name="ssid" type="text" maxlength="64"></p><p>WiFi password<br><input name="wifiPass" type="password" maxlength="64"></p><p>MQTT broker IP/host<br><input name="broker" type="text" maxlength="64"></p><p>MQTT port<br><input name="port" type="text" maxlength="64"></p><p>MQTT user<br><input name="user" type="text" maxlength="64"></p><p>MQTT password<br><input name="mqttPass" type="password" maxlength="64"></p><p>OTA password (required to enable)<br><input name="otaPass" type="password" maxlength="64"></p><p>Amplifier <select name="model"><option>FA930</option><option>FR931</option></select></p><button type="submit">Save and restart</button></form></article></section><section id="remote"><article><b>FA930 amplifier</b><div class="keys"><button onclick="sendTx({preset:'src_cd'})">CD</button><button onclick="sendTx({preset:'src_dcc'})">DCC</button><button onclick="sendTx({preset:'src_tape'})">Tape</button><button onclick="sendTx({preset:'src_tuner'})">Tuner</button><button onclick="sendTx({preset:'src_phono'})">Phono</button><button onclick="sendTx({preset:'src_aux'})">TV/AUX</button></div><div class="keys"><button id="vd">Volume −</button><button onclick="amp('mute')">Mute</button><button id="vu">Volume +</button><button onclick="sendTx({preset:'standby'})">Standby*</button></div></article><article><b>CD940</b><div class="keys"><button onclick="command(4,33)">Previous</button><button onclick="command(4,53)">Play</button><button onclick="command(4,48)">Pause</button><button onclick="command(4,54)">Stop</button><button onclick="command(4,32)">Next</button><button onclick="command(4,50)">REW</button><button onclick="command(4,52)">FF</button><button onclick="command(4,45)">Eject</button></div><div class="digits"><button onclick="command(4,1)">1</button><button onclick="command(4,2)">2</button><button onclick="command(4,3)">3</button><button onclick="command(4,4)">4</button><button onclick="command(4,5)">5</button><button onclick="command(4,6)">6</button><button onclick="command(4,7)">7</button><button onclick="command(4,8)">8</button><button onclick="command(4,9)">9</button><button onclick="command(4,0)">0</button></div></article><article><b>DCC951</b><div class="keys"><button onclick="command(7,33)">Previous</button><button onclick="command(7,53)">Play</button><button onclick="command(7,48)">Pause</button><button onclick="command(7,54)">Stop</button><button onclick="command(7,32)">Next</button><button onclick="command(7,50)">REW</button><button onclick="command(7,52)">FF</button></div><div class="digits"><button onclick="command(7,1)">1</button><button onclick="command(7,2)">2</button><button onclick="command(7,3)">3</button><button onclick="command(7,4)">4</button><button onclick="command(7,5)">5</button><button onclick="command(7,6)">6</button><button onclick="command(7,7)">7</button><button onclick="command(7,8)">8</button><button onclick="command(7,9)">9</button><button onclick="command(7,0)">0</button></div></article><article><b>FC930</b><div class="keys"><button onclick="command(2,33)">Previous</button><button onclick="command(2,53)">Play</button><button onclick="command(2,48)">Pause</button><button onclick="command(2,54)">Stop</button><button onclick="command(2,32)">Next</button><button onclick="command(2,50)">REW</button><button onclick="command(2,52)">FF</button></div><small>Next / Previous search for silence on tape.</small></article><small>* Standby and some device/command combinations remain experimental.</small></section><section id="builder" hidden><article><b>Dynamic ESI command</b><p>Address <input id="addr" type="number" min="0" max="15" value="2"> RC5 <input id="cmd" type="number" min="0" max="63" value="53"></p><label><input id="flag7" type="checkbox" checked> Bit 7</label><label><input id="flag6" type="checkbox"> Bit 6</label><button onclick="build(true)">Send command</button><pre id="preview"></pre></article>
 <article><b>Experimental transmitter — GPIO12 / D6</b><p>Test with scope and dummy load first. Each Send click transmits one frame immediately. Source notifications are not verified control commands. A/B are observed toggle variants.</p><select id="preset"><option value="volup_a">Volume + A</option><option value="volup_b">Volume + B</option><option value="voldown_a">Volume - A</option><option value="voldown_b">Volume - B</option><option value="mute_a">Mute toggle A</option><option value="mute_b">Mute toggle B</option><option value="repeat">Repeat (experimental)</option><option value="standby">Standby</option><option value="cd">CD PLAY event</option><option value="dcc">DCC PLAY event</option><option value="tape">Tape PLAY event</option><option value="src_cd">CD source notification A</option><option value="src_dcc">DCC source notification A</option><option value="src_aux">TV/AUX source notification A</option><option value="src_tuner">Tuner source notification A</option><option value="src_phono">Phono source notification A</option><option value="src_tape">Tape source notification A</option></select><button onclick="sendTx({preset:document.querySelector('#preset').value})">Send preset</button><p><input id="rawtx" maxlength="96" placeholder="Raw half-bit string"><button onclick="sendTx({raw:document.querySelector('#rawtx').value})">Send raw</button></p></article></section><section id="monitor" hidden><p id="status">Connecting...</p><input id="label" maxlength="39" placeholder="Measurement label"><button onclick="setLabel()">Set label</button>
 <input id="half" type="number" value="442" min="300" max="600"><button onclick="timing()">Set half-bit (us)</button>
 <button onclick="paused=!paused;this.textContent=paused?'Resume':'Pause'">Pause</button>
@@ -260,7 +291,7 @@ let txBusy=false,variant=false,hold=null,activeTab='remote';
 function tab(id){stopHold();activeTab=id;for(let s of ['remote','monitor','builder','settings'])document.getElementById(s).hidden=s!==id;if(id==='monitor')poll();}
 async function sendTx(data){if(txBusy||busy)return false;txBusy=true;try{let r=await fetch('/tx',{method:'POST',body:new URLSearchParams(data)});document.querySelector('#txstatus').textContent=await r.text();return r.ok;}catch(e){document.querySelector('#txstatus').textContent='TX connection error';return false;}finally{txBusy=false;}}
 function command(addr,cmd){return sendTx({addr,cmd:cmd|128});}
-async function amp(id){let ok=await sendTx({preset:id+(variant?'_b':'_a')});if(ok)variant=!variant;return ok;}
+async function amp(id){return await sendTx({amp:id});}
 function stopHold(){if(hold){hold.cancelled=true;clearTimeout(hold.timer);hold=null;}}
 function startHold(id,e){e.preventDefault();stopHold();e.currentTarget.setPointerCapture(e.pointerId);let h={cancelled:false,timer:null};hold=h;async function tick(){if(h.cancelled)return;let ok=await amp(id);if(!h.cancelled&&ok)h.timer=setTimeout(tick,180);else if(hold===h)stopHold();}tick();}
 for(let [el,id] of [['vd','voldown'],['vu','volup']]){let b=document.getElementById(el);b.addEventListener('pointerdown',e=>startHold(id,e));for(let ev of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(ev,stopHold);b.addEventListener('click',e=>{if(e.detail===0)amp(id);});}
