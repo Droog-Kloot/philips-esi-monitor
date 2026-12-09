@@ -44,7 +44,8 @@ class PhilipsEsiMediaCard extends HTMLElement {
   if(action==="playpause"){const source=this._hass.states[this.config.entity]?.attributes.source;const pause=this.lastSource===source&&this.lastPlay===true; if(await this.call("media_player",pause?"media_pause":"media_play")){this.lastSource=source;this.lastPlay=!pause;}return;}
   if(await this.call("media_player",action)&&action==="media_stop")this.lastPlay=false;
  }
+ static getStubConfig(hass){const entity=Object.keys(hass.states).find(k=>k.startsWith("media_player.")&&hass.states[k].attributes.playback_status_verified===false&&"transport_available" in hass.states[k].attributes);return {entity:entity||""};}
  getCardSize(){return 3;}
 }
 if(!customElements.get("philips-esi-media-card"))customElements.define("philips-esi-media-card",PhilipsEsiMediaCard);
-window.customCards=window.customCards||[];window.customCards.push({type:"philips-esi-media-card",name:"Philips ESI Media Card",description:"Source and physical transport controls"});
+window.customCards=window.customCards||[];if(!window.customCards.some(c=>c.type==="philips-esi-media-card"))window.customCards.push({type:"philips-esi-media-card",name:"Philips ESI Media Card",description:"Source and physical transport controls"});
