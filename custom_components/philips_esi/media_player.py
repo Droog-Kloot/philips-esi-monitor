@@ -11,8 +11,8 @@ SOURCES = ["CD","DCC","Tape","Tuner","Phono","TV/AUX"]
 async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([PhilipsESI(hass, entry)], True)
     platform = entity_platform.async_get_current_platform()
-    if not hass.services.has_service("philips_esi", "transport"):
-        platform.async_register_entity_service("transport", {vol.Required("command"): vol.In(["rew", "ff", "eject", "mute", "standby"])}, "async_extra_command")
+    if not hass.services.has_service("media_player", "philips_esi_transport"):
+        platform.async_register_entity_service("philips_esi_transport", {vol.Required("command"): vol.In(["rew", "ff", "eject", "mute", "standby"])}, "async_extra_command")
 
 class PhilipsESI(MediaPlayerEntity):
     _attr_state = MediaPlayerState.IDLE
@@ -53,6 +53,7 @@ class PhilipsESI(MediaPlayerEntity):
         if source in SOURCES:
             await self.send("source", value=source)
             self._attr_source = source
+            self._attr_extra_state_attributes = {**(self._attr_extra_state_attributes or {}), "transport_available":source in self.decks,"eject_available":source == "CD" and source in self.decks}
             self.async_write_ha_state()
 
     async def async_volume_up(self):
