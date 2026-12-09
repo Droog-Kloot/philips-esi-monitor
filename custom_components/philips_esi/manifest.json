@@ -1,0 +1,11 @@
+{
+  "domain": "philips_esi",
+  "name": "Philips ESI",
+  "version": "0.5.1",
+  "documentation": "https://github.com/Droog-Kloot/philips-esi-monitor",
+  "dependencies": [
+    "mqtt"
+  ],
+  "codeowners": [],
+  "iot_class": "local_push"
+}
