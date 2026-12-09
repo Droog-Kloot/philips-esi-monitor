@@ -2,12 +2,17 @@ from homeassistant.components.media_player import MediaPlayerEntity, MediaPlayer
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.exceptions import HomeAssistantError
 from .api import EsiAPI
+from homeassistant.helpers import entity_platform
+import voluptuous as vol
 
 DECKS = {"CD": (4,"cd"), "DCC": (7,"dcc"), "Tape": (2,"tape")}
 SOURCES = ["CD","DCC","Tape","Tuner","Phono","TV/AUX"]
 
 async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([PhilipsESI(hass, entry)], True)
+    platform = entity_platform.async_get_current_platform()
+    if not hass.services.has_service("philips_esi", "transport"):
+        platform.async_register_entity_service("transport", {vol.Required("command"): vol.In(["rew", "ff", "eject", "mute", "standby"])}, "async_extra_command")
 
 class PhilipsESI(MediaPlayerEntity):
     _attr_state = MediaPlayerState.IDLE
@@ -34,7 +39,7 @@ class PhilipsESI(MediaPlayerEntity):
             info = await self.api.info()
             self._attr_source = info["source"] if info["source"] in SOURCES else None
             self._attr_available = True
-            self._attr_extra_state_attributes = {"firmware":info["version"],"lost_edges":info["lost_edges"],"free_heap":info["heap"],"playback_status_verified":False}
+            self._attr_extra_state_attributes = {"firmware":info["version"],"lost_edges":info["lost_edges"],"free_heap":info["heap"],"playback_status_verified":False,"transport_available":self.source in self.decks,"eject_available":self.source == "CD" and self.source in self.decks}
         except Exception:
             self._attr_available = False
 
@@ -74,3 +79,12 @@ class PhilipsESI(MediaPlayerEntity):
 
     async def async_media_previous_track(self):
         await self.transport(33)
+
+    async def async_extra_command(self, command):
+        if command in ("mute", "standby"):
+            await self.send(command)
+        elif command == "eject":
+            if self.source == "CD" and self.source in self.decks:
+                await self.transport(45)
+        elif command in ("rew", "ff"):
+            await self.transport({"rew":50,"ff":52}[command])
