@@ -2,17 +2,15 @@ from homeassistant.components.media_player import MediaPlayerEntity, MediaPlayer
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.exceptions import HomeAssistantError
 from .api import EsiAPI
-from homeassistant.helpers import entity_platform
-import voluptuous as vol
+
 
 DECKS = {"CD": (4,"cd"), "DCC": (7,"dcc"), "Tape": (2,"tape")}
 SOURCES = ["CD","DCC","Tape","Tuner","Phono","TV/AUX"]
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([PhilipsESI(hass, entry)], True)
-    platform = entity_platform.async_get_current_platform()
-    if not hass.services.has_service("media_player", "philips_esi_transport"):
-        platform.async_register_entity_service("philips_esi_transport", {vol.Required("command"): vol.In(["rew", "ff", "eject", "mute", "standby"])}, "async_extra_command")
+    player = PhilipsESI(hass, entry)
+    hass.data.setdefault("philips_esi_players", {})[entry.entry_id] = player
+    async_add_entities([player], True)
 
 class PhilipsESI(MediaPlayerEntity):
     _attr_state = MediaPlayerState.IDLE
