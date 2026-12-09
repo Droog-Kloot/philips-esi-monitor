@@ -1,3 +1,11 @@
+## V0.5.0 — network integration
+
+Install Arduino library **PubSubClient** by Nick O'Leary. LittleFS and ArduinoOTA are included with the ESP8266 Arduino core. Select a flash layout with a filesystem and OTA space (e.g. 4 MB with 1 MB FS on a 4 MB module). First upload via USB.
+
+Connect to Philips-ESI-<chipid> (password philips900), browse http://192.168.4.1, open Settings and enter WiFi SSID/password, MQTT host/port/user/password and optional OTA password. Save restarts. AP remains available. Settings are stored in LittleFS in plaintext; blank password fields preserve existing values. Trusted isolated LAN only: HTTP and MQTT are not encrypted or authenticated by the ESP web server. Do not expose to internet. OTA is disabled until a password is configured.
+
+MQTT prefix philips_esi/esi-<chipid>. Home Assistant discovery publishes buttons, source select and last observed play-event sensors. Source state inferred from observed ESI source messages (including own TX); not independently confirmed. Playback event is not a continuous playback state. No absolute volume or mute state yet. FR931 selection changes discovery device name only; commands and source list still require FR931 validation. MQTT command messages must not be retained. Network operations may delay capture. Build and hardware validation pending.
+
 ## V0.4.0
 
 Remote, Monitor and Command Builder tabs. Existing amplifier source and volume/mute presets retained. Transport encoder uses 28-bit `01 01 A CC` (A is a single address nibble), Manchester 01=1 / 10=0, leading high half-bit and trailing idle low omitted, 442 us half-bit. Addresses FC930=2, CD940=4, DCC951=7. Bit 7 defaults on for transport; bit 6 and 7 selectable in builder. FC930 next/previous silence search confirmed by user. CD/DCC digits and transport controls included; not every combination independently tested. Volume hold sends alternating existing A/B presets at a bounded browser-controlled rate, stops on release/blur/error. Monitor retains 64 frames and JSON export. Encoder reference algorithm checked against three known working raw strings (FC930 play/stop and DCC next without bit 7). Firmware compilation and hardware validation pending. Existing bus checks are best effort. No wiring changes.
