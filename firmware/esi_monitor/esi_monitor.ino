@@ -60,6 +60,13 @@ String json(const Frame& f){
  String hint="";if(bits.startsWith("00100001000001000000000101000001"))hint="CD940 PLAY candidate";
  else if(bits.startsWith("00100001000001000000000101110001"))hint="DCC951 PLAY candidate";
  else if(bits.startsWith("00100001000001000000000100100001"))hint="FC930 PLAY candidate";
+ if(useB && r.length()%2==0 && r.endsWith("1") && errors(b)==0)bits+='0';
+ if(bits.length()==28 && bits.startsWith("0000000100000001") && errors(bits)==0){
+  unsigned addr=strtoul(bits.substring(16,20).c_str(),nullptr,2),cmd=strtoul(bits.substring(20).c_str(),nullptr,2);
+  hint=addr==2?"FC930":addr==4?"CD940":addr==7?"DCC951":"Address "+String(addr);
+  hint+=" / ";switch(cmd&63){case 53:hint+="PLAY";break;case 54:hint+="STOP";break;case 48:hint+="PAUSE";break;case 32:hint+="NEXT";break;case 33:hint+="PREVIOUS";break;case 50:hint+="REW";break;case 52:hint+="FF";break;case 45:hint+="EJECT";break;default:if((cmd&63)<=9)hint+="Digit "+String(cmd&63);else hint+="Command "+String(cmd&63);}
+  hint+=(cmd&128)?" [bit7]":" [no bit7]";
+ }
  String j="{\"id\":"+String(f.id)+",\"start_us\":"+String(f.t)+",\"group\":"+String(f.group)+",\"half_us\":"+String(f.half)+",\"label\":"+escapeJson(labels[f.label])+",\"hint\":"+escapeJson(hint.c_str())+",\"truncated\":"+(f.truncated?"true":"false")+",\"offset\":"+String(useB?1:0)+",\"raw\":\""+r+"\",\"bits\":\""+bits+"\",\"hex\":\""+hexBits(bits)+"\",\"a\":\""+a+"\",\"b\":\""+b+"\",\"pulses\":[";
  for(int i=0;i<f.n;i++){if(i)j+=',';j+=String((f.p[i]&32768)?int(f.p[i]&32767):-int(f.p[i]&32767));}return j+"]}";
 }
@@ -67,7 +74,7 @@ void exportFrames(){
  uint32_t after=server.arg("after").toInt();
  if(server.hasArg("download"))server.sendHeader("Content-Disposition","attachment; filename=esi_capture.json");
  server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.send(200,"application/json","");
- server.sendContent("{\"version\":\"0.3.1\",\"lost_edges\":"+String(seenLost)+",\"total\":"+String(seq)+",\"retained\":"+String(count)+",\"frames\":[");
+ server.sendContent("{\"version\":\"0.4.0\",\"lost_edges\":"+String(seenLost)+",\"total\":"+String(seq)+",\"retained\":"+String(count)+",\"frames\":[");
  bool first=true;uint16_t start=(pos+N-count)%N;
  for(int i=0;i<count;i++){const Frame& f=frames[(start+i)%N];if(f.id<=after)continue;if(!first)server.sendContent(",");first=false;server.sendContent(json(f));yield();}
  server.sendContent("]}");server.sendContent("");
@@ -95,8 +102,24 @@ const Preset presets[]={
  {"src_phono","110011010101010011010101010101010101001011010100110011001"},
  {"src_tape","11001101010101001101010101010101010100101101010011010011"}
 };
+String encodeCommand(uint8_t addr,uint8_t cmd){
+ uint32_t word=0x0101000UL|(uint32_t(addr)<<8)|cmd;
+ String s="1";s.reserve(57);
+ for(int i=27;i>=0;i--)s+=(word&(1UL<<i))?"01":"10";
+ while(s.endsWith("0"))s.remove(s.length()-1);
+ return s;
+}
+bool parseByte(const String& s,int max,int& out){
+ if(!s.length()||s.length()>3)return false;
+ out=0;for(unsigned i=0;i<s.length();i++){if(s[i]<'0'||s[i]>'9')return false;out=out*10+s[i]-'0';}
+ return out<=max;
+}
 void transmit(){
  String s=server.arg("raw");
+ if(server.hasArg("addr")||server.hasArg("cmd")){
+  int a,b;if(!parseByte(server.arg("addr"),15,a)||!parseByte(server.arg("cmd"),255,b)){server.send(400,"text/plain","Invalid address or command");return;}
+  s=encodeCommand(a,b);
+ }
  if(server.hasArg("preset")){s="";for(const auto& p:presets)if(server.arg("preset")==p.id){s=p.raw;break;}}
  if(s.length()<4||s.length()>96||s[0]!='1'||s[s.length()-1]!='1'){server.send(400,"text/plain","Raw must start/end HIGH, 4-96 half bits");return;}
  for(unsigned i=0;i<s.length();i++)if(s[i]!='0'&&s[i]!='1'){server.send(400,"text/plain","Only 0 and 1 allowed");return;}
@@ -119,22 +142,32 @@ void transmit(){
 
 const char page[] PROGMEM=R"HTML(
 <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Philips ESI Monitor</title>
-<style>body{font:15px system-ui;background:#111820;color:#e5edf5;margin:16px}button,input{padding:9px;margin:4px;background:#253747;color:white;border:1px solid #53677a;border-radius:5px}article{background:#1b2632;padding:12px;margin:8px 0;border-radius:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#8ce5b0}svg{width:100%;height:65px}small{color:#aab8c6}</style>
-<h1>Philips ESI Monitor v0.3.1</h1><p id="status">Connecting...</p>
-<article><b>Experimental transmitter — GPIO12 / D6</b><p>Test with scope and dummy load first. Each Send click transmits one frame immediately. Source notifications are not verified control commands. A/B are observed toggle variants.</p><select id="preset"><option value="volup_a">Volume + A</option><option value="volup_b">Volume + B</option><option value="voldown_a">Volume - A</option><option value="voldown_b">Volume - B</option><option value="mute_a">Mute toggle A</option><option value="mute_b">Mute toggle B</option><option value="repeat">Repeat (experimental)</option><option value="standby">Standby</option><option value="cd">CD PLAY event</option><option value="dcc">DCC PLAY event</option><option value="tape">Tape PLAY event</option><option value="src_cd">CD source notification A</option><option value="src_dcc">DCC source notification A</option><option value="src_aux">TV/AUX source notification A</option><option value="src_tuner">Tuner source notification A</option><option value="src_phono">Phono source notification A</option><option value="src_tape">Tape source notification A</option></select><button onclick="sendTx({preset:document.querySelector('#preset').value})">Send preset</button><p><input id="rawtx" maxlength="96" placeholder="Raw half-bit string"><button onclick="sendTx({raw:document.querySelector('#rawtx').value})">Send raw</button></p><p id="txstatus"></p></article><input id="label" maxlength="39" placeholder="Measurement label"><button onclick="setLabel()">Set label</button>
+<style>body{font:15px system-ui;background:#111820;color:#e5edf5;margin:16px}button,input{padding:9px;margin:4px;background:#253747;color:white;border:1px solid #53677a;border-radius:5px}article{background:#1b2632;padding:12px;margin:8px 0;border-radius:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#8ce5b0}svg{width:100%;height:65px}small{color:#aab8c6}button,select{cursor:pointer}body{max-width:760px;margin:16px auto;padding:0 12px}.keys,.digits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:8px}.keys button,.digits button{min-height:44px;touch-action:manipulation}.digits{max-width:360px}nav{display:flex;flex-wrap:wrap}#txstatus{min-height:1.5em;color:#8ce5b0}input[type=number]{width:65px}select{max-width:100%;padding:8px}#rawtx{width:85%}</style>
+<h1>Philips 900 Series <small>v0.4.0</small></h1><nav><button onclick="tab('remote')">Remote</button><button onclick="tab('monitor')">Monitor</button><button onclick="tab('builder')">Command builder</button></nav><p id="txstatus" role="status"></p><section id="remote"><article><b>FA930 amplifier</b><div class="keys"><button onclick="sendTx({preset:'src_cd'})">CD</button><button onclick="sendTx({preset:'src_dcc'})">DCC</button><button onclick="sendTx({preset:'src_tape'})">Tape</button><button onclick="sendTx({preset:'src_tuner'})">Tuner</button><button onclick="sendTx({preset:'src_phono'})">Phono</button><button onclick="sendTx({preset:'src_aux'})">TV/AUX</button></div><div class="keys"><button id="vd">Volume −</button><button onclick="amp('mute')">Mute</button><button id="vu">Volume +</button><button onclick="sendTx({preset:'standby'})">Standby*</button></div></article><article><b>CD940</b><div class="keys"><button onclick="command(4,33)">Previous</button><button onclick="command(4,53)">Play</button><button onclick="command(4,48)">Pause</button><button onclick="command(4,54)">Stop</button><button onclick="command(4,32)">Next</button><button onclick="command(4,50)">REW</button><button onclick="command(4,52)">FF</button><button onclick="command(4,45)">Eject</button></div><div class="digits"><button onclick="command(4,1)">1</button><button onclick="command(4,2)">2</button><button onclick="command(4,3)">3</button><button onclick="command(4,4)">4</button><button onclick="command(4,5)">5</button><button onclick="command(4,6)">6</button><button onclick="command(4,7)">7</button><button onclick="command(4,8)">8</button><button onclick="command(4,9)">9</button><button onclick="command(4,0)">0</button></div></article><article><b>DCC951</b><div class="keys"><button onclick="command(7,33)">Previous</button><button onclick="command(7,53)">Play</button><button onclick="command(7,48)">Pause</button><button onclick="command(7,54)">Stop</button><button onclick="command(7,32)">Next</button><button onclick="command(7,50)">REW</button><button onclick="command(7,52)">FF</button></div><div class="digits"><button onclick="command(7,1)">1</button><button onclick="command(7,2)">2</button><button onclick="command(7,3)">3</button><button onclick="command(7,4)">4</button><button onclick="command(7,5)">5</button><button onclick="command(7,6)">6</button><button onclick="command(7,7)">7</button><button onclick="command(7,8)">8</button><button onclick="command(7,9)">9</button><button onclick="command(7,0)">0</button></div></article><article><b>FC930</b><div class="keys"><button onclick="command(2,33)">Previous</button><button onclick="command(2,53)">Play</button><button onclick="command(2,48)">Pause</button><button onclick="command(2,54)">Stop</button><button onclick="command(2,32)">Next</button><button onclick="command(2,50)">REW</button><button onclick="command(2,52)">FF</button></div><small>Next / Previous search for silence on tape.</small></article><small>* Standby and some device/command combinations remain experimental.</small></section><section id="builder" hidden><article><b>Dynamic ESI command</b><p>Address <input id="addr" type="number" min="0" max="15" value="2"> RC5 <input id="cmd" type="number" min="0" max="63" value="53"></p><label><input id="flag7" type="checkbox" checked> Bit 7</label><label><input id="flag6" type="checkbox"> Bit 6</label><button onclick="build(true)">Send command</button><pre id="preview"></pre></article>
+<article><b>Experimental transmitter — GPIO12 / D6</b><p>Test with scope and dummy load first. Each Send click transmits one frame immediately. Source notifications are not verified control commands. A/B are observed toggle variants.</p><select id="preset"><option value="volup_a">Volume + A</option><option value="volup_b">Volume + B</option><option value="voldown_a">Volume - A</option><option value="voldown_b">Volume - B</option><option value="mute_a">Mute toggle A</option><option value="mute_b">Mute toggle B</option><option value="repeat">Repeat (experimental)</option><option value="standby">Standby</option><option value="cd">CD PLAY event</option><option value="dcc">DCC PLAY event</option><option value="tape">Tape PLAY event</option><option value="src_cd">CD source notification A</option><option value="src_dcc">DCC source notification A</option><option value="src_aux">TV/AUX source notification A</option><option value="src_tuner">Tuner source notification A</option><option value="src_phono">Phono source notification A</option><option value="src_tape">Tape source notification A</option></select><button onclick="sendTx({preset:document.querySelector('#preset').value})">Send preset</button><p><input id="rawtx" maxlength="96" placeholder="Raw half-bit string"><button onclick="sendTx({raw:document.querySelector('#rawtx').value})">Send raw</button></p></article></section><section id="monitor" hidden><p id="status">Connecting...</p><input id="label" maxlength="39" placeholder="Measurement label"><button onclick="setLabel()">Set label</button>
 <input id="half" type="number" value="442" min="300" max="600"><button onclick="timing()">Set half-bit (us)</button>
 <button onclick="paused=!paused;this.textContent=paused?'Resume':'Pause'">Pause</button>
-<button onclick="location.href='/frames?download=1'">Download JSON</button><button onclick="clearAll()">Clear</button><main id="list"></main>
+<button onclick="location.href='/frames?download=1'">Download JSON</button><button onclick="clearAll()">Clear</button><main id="list"></main></section>
 <script>
 let last=0,paused=false,busy=false;
-async function sendTx(data){let r=await fetch('/tx',{method:'POST',body:new URLSearchParams(data)});document.querySelector('#txstatus').textContent=await r.text();}
+let txBusy=false,variant=false,hold=null,activeTab='remote';
+function tab(id){stopHold();activeTab=id;for(let s of ['remote','monitor','builder'])document.getElementById(s).hidden=s!==id;if(id==='monitor')poll();}
+async function sendTx(data){if(txBusy||busy)return false;txBusy=true;try{let r=await fetch('/tx',{method:'POST',body:new URLSearchParams(data)});document.querySelector('#txstatus').textContent=await r.text();return r.ok;}catch(e){document.querySelector('#txstatus').textContent='TX connection error';return false;}finally{txBusy=false;}}
+function command(addr,cmd){return sendTx({addr,cmd:cmd|128});}
+async function amp(id){let ok=await sendTx({preset:id+(variant?'_b':'_a')});if(ok)variant=!variant;return ok;}
+function stopHold(){if(hold){hold.cancelled=true;clearTimeout(hold.timer);hold=null;}}
+function startHold(id,e){e.preventDefault();stopHold();e.currentTarget.setPointerCapture(e.pointerId);let h={cancelled:false,timer:null};hold=h;async function tick(){if(h.cancelled)return;let ok=await amp(id);if(!h.cancelled&&ok)h.timer=setTimeout(tick,180);else if(hold===h)stopHold();}tick();}
+for(let [el,id] of [['vd','voldown'],['vu','volup']]){let b=document.getElementById(el);b.addEventListener('pointerdown',e=>startHold(id,e));for(let ev of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(ev,stopHold);b.addEventListener('click',e=>{if(e.detail===0)amp(id);});}
+window.addEventListener('blur',stopHold);document.addEventListener('visibilitychange',()=>{if(document.hidden)stopHold();});
+function build(send=false){let a=Number(document.getElementById('addr').value),n=Number(document.getElementById('cmd').value);if(!Number.isInteger(a)||a<0||a>15||!Number.isInteger(n)||n<0||n>63)return;let b=n|(document.getElementById('flag7').checked?128:0)|(document.getElementById('flag6').checked?64:0);let hex='0101'+a.toString(16)+b.toString(16).padStart(2,'0');let raw=('1'+[...hex].map(x=>parseInt(x,16).toString(2).padStart(4,'0')).join('').split('').map(x=>x==='1'?'01':'10').join('')).replace(/0+$/,'');document.getElementById('preview').textContent=hex.toUpperCase()+'\\n'+raw;if(send)sendTx({addr:a,cmd:b});}
+for(let id of ['addr','cmd','flag7','flag6'])document.getElementById(id).addEventListener('input',()=>build());build();
 async function post(path,data){let r=await fetch(path,{method:'POST',body:new URLSearchParams(data)});if(!r.ok)alert(await r.text());}
 async function setLabel(){await post('/label',{value:document.querySelector('#label').value});}
 async function timing(){await post('/timing',{value:document.querySelector('#half').value});}
 async function clearAll(){if(!confirm('Clear capture?'))return;await post('/clear',{});last=0;document.querySelector('#list').replaceChildren();}
 function render(f){let a=document.createElement('article'),h=document.createElement('b');h.textContent='#'+f.id+' | Group '+f.group+' | '+f.label+' | '+f.hint;a.append(h);let p=document.createElement('pre');p.textContent=f.hex+'\nBits: '+f.bits+'\nOffset: '+f.offset+(f.truncated?' TRUNCATED':'');a.append(p);
 let svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(svg.namespaceURI,'path'),x=0,d='M0 50';for(let v of f.pulses){let y=v>0?8:50;d+=' V'+y+' H'+(x+=Math.abs(v));}svg.setAttribute('viewBox','0 0 '+Math.max(x,1)+' 60');svg.setAttribute('preserveAspectRatio','none');path.setAttribute('d',d);path.setAttribute('stroke','#8ce5b0');path.setAttribute('stroke-width','1.5');path.setAttribute('vector-effect','non-scaling-stroke');path.setAttribute('fill','none');svg.append(path);a.append(svg);document.querySelector('#list').prepend(a);while(document.querySelector('#list').children.length>64)document.querySelector('#list').lastChild.remove();}
-async function poll(){if(paused||busy)return;busy=true;try{let r=await fetch('/frames?after='+last,{cache:'no-store'}),j=await r.json();if(j.total<last){last=0;document.querySelector('#list').replaceChildren();}for(let f of j.frames){render(f);last=f.id;}document.querySelector('#status').textContent='Captured '+j.total+' | Retained '+j.retained+' / 64 | Lost edges '+j.lost_edges;}catch(e){document.querySelector('#status').textContent='Connection interrupted';}finally{busy=false;}}
+async function poll(){if(paused||busy||txBusy||activeTab!=='monitor')return;busy=true;try{let r=await fetch('/frames?after='+last,{cache:'no-store'}),j=await r.json();if(j.total<last){last=0;document.querySelector('#list').replaceChildren();}for(let f of j.frames){render(f);last=f.id;}document.querySelector('#status').textContent='Captured '+j.total+' | Retained '+j.retained+' / 64 | Lost edges '+j.lost_edges;}catch(e){document.querySelector('#status').textContent='Connection interrupted';}finally{busy=false;}}
 setInterval(poll,1200);poll();
 </script>)HTML";
 void setup(){
